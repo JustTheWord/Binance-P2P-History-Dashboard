@@ -1,11 +1,28 @@
+from copy import deepcopy
 import socket
 import requests
-from requests.exceptions import ConnectionError
+from requests.exceptions import ConnectionError, Timeout
 import json
 from datetime import datetime as dt
 import time
+from pathlib import Path
 from typing import Dict, Any
 from objects import Advertisement, CSV, Logger # type: ignore
+from payment_filters import (
+    DEFAULT_ASSET,
+    DEFAULT_FIAT,
+    build_search_data,
+    load_filter_state,
+    load_method_catalog,
+    record_observed_methods,
+)
+
+
+def build_side_request_config(config: dict, side: str, runtime_settings: dict) -> dict:
+    request_config = deepcopy(config[side])
+    request_config['data']['asset'] = runtime_settings['asset']
+    request_config['data']['fiat'] = runtime_settings['fiat']
+    return request_config
 
 class Request:
 
@@ -14,12 +31,27 @@ class Request:
     def __init__(self,
                  request_config: Dict[str, Any],
                  headers: Dict[str, Any],
-                 logger: Logger,):
+                 logger: Logger,
+                 selected_method: str | None = None,
+                 available_methods: list[str] | None = None):
 
         self._config = request_config
-        self._data = request_config['data']
-        self._headers = headers
-        self.trade_type = self._data['tradeType'].lower() # 'buy' or 'sell'
+        self.trade_type = request_config['data']['tradeType'].lower()
+        self.asset = request_config['data'].get('asset', DEFAULT_ASSET)
+        self.fiat = request_config['data'].get('fiat', DEFAULT_FIAT)
+        if available_methods is None:
+            available_methods = load_method_catalog(asset=self.asset, fiat=self.fiat)[self.trade_type]
+        self._data = build_search_data(
+            request_config['data'],
+            selected_method,
+            available_methods,
+        )
+        transport_headers = {'content-length', 'connection', 'host', 'te', 'transfer-encoding'}
+        self._headers = {
+            name: value
+            for name, value in headers.items()
+            if name.lower() not in transport_headers
+        }
 
         self.logger = logger.get_logger(f'Request{self.trade_type.capitalize()}')
 
@@ -27,7 +59,7 @@ class Request:
     def request(self):
         self.logger.info("Requesting data from Binance")
         request_time = dt.now().strftime("%d.%m.%y %H:%M:%S")
-        r = requests.post(self._url, headers=self._headers, json=self._data)
+        r = requests.post(self._url, headers=self._headers, json=self._data, timeout=30)
 
         if not r.ok:
             self.logger.error("Request failed")
@@ -37,6 +69,14 @@ class Request:
             self.logger.info("Request successful")
 
             adv_data = json.loads(r.text)['data']
+            if not isinstance(adv_data, list):
+                raise ValueError("Binance response data must be a list")
+            record_observed_methods(
+                self.trade_type,
+                adv_data,
+                asset=self.asset,
+                fiat=self.fiat,
+            )
             valid_advs = []
 
             for row in adv_data:
@@ -72,8 +112,12 @@ class Request:
 
             else:
                 """All data will be saved in the data folder according to the date"""
-                filename = request_time.split(' ')[0] + '_' + self.trade_type + '.csv'
-                csv = CSV(time=request_time, filename=f"../data/{filename}")
+                filename = (
+                    request_time.split(' ')[0] + '_' + self.trade_type + '_' +
+                    self.asset + '_' + self.fiat + '.csv'
+                )
+                data_path = Path(__file__).resolve().parent.parent / 'data' / filename
+                csv = CSV(time=request_time, filename=str(data_path))
                 success = csv.write(valid_advs)
                 self.logger.info("Data written to file") if success else self.logger.error("Data writing failed")
 
@@ -90,19 +134,38 @@ if "__main__" == __name__:
 
     while True:
         try:
-            request = Request(config['buy'], config['headers'], log)
+            default_asset = config['buy']['data'].get('asset', DEFAULT_ASSET)
+            default_fiat = config['buy']['data'].get('fiat', DEFAULT_FIAT)
+            filter_state = load_filter_state(
+                default_asset=default_asset,
+                default_fiat=default_fiat,
+            )
+            method_catalog = load_method_catalog(
+                asset=filter_state['asset'],
+                fiat=filter_state['fiat'],
+            )
+
+            request = Request(
+                build_side_request_config(config, 'buy', filter_state), config['headers'], log,
+                selected_method=filter_state['buy'],
+                available_methods=method_catalog['buy'],
+            )
             request.request()
             main_logger.info("--------------------")
 
-            request = Request(config['sell'], config['headers'], log)
+            request = Request(
+                build_side_request_config(config, 'sell', filter_state), config['headers'], log,
+                selected_method=filter_state['sell'],
+                available_methods=method_catalog['sell'],
+            )
             request.request()
             main_logger.info("--------------------")
             time.sleep(28)
 
-        except (ConnectionError, socket.gaierror) as err:
+        except (ConnectionError, Timeout, socket.gaierror) as err:
             tries += 1
             wait = 2 ** tries # exponential backoff
-            main_logger.error(f"Connection error: {err}. Waiting {wait} seconds")
+            main_logger.error(f"Request error: {err}. Waiting {wait} seconds")
 
             if tries > 8:
                 main_logger.error("Too many connection errors. Exiting")

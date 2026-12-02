@@ -17,6 +17,8 @@ class CSV:
 
     """Writes data to a csv file"""
     def write(self, advs_list: List['Advertisement']) -> bool:
+        os.makedirs(os.path.dirname(os.path.abspath(self._filename)), exist_ok=True)
+
         """Binance has already sorted advertisements by price -> the best is the first"""
         top_advertising = advs_list[0]
 
@@ -96,10 +98,13 @@ class Advertisement:
 
 class Logger:
 
+    _logs_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'logs')
+    os.makedirs(_logs_dir, exist_ok=True)
+
     logging.basicConfig(level=10,
                         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
                         datefmt='%d-%b-%y %H:%M:%S',
-                        handlers=[logging.FileHandler("../logs/app.log"),
+                        handlers=[logging.FileHandler(os.path.join(_logs_dir, 'app.log')),
                                   logging.StreamHandler(sys.stdout)])
     def __init__(self):
         self._logger = logging.getLogger('Main')

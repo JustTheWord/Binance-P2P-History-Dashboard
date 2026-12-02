@@ -2,10 +2,9 @@
   "buy": {
       "data": {
         "asset": "USDT",
-        "fiat": "RUB",
+        "fiat": "UAH",
         "merchantCheck": false,
         "page": 1,
-        "payTypes": ["TinkoffNew"],
         "publisherType": null,
         "rows": 20,
         "tradeType": "BUY"
@@ -20,10 +19,9 @@
   "sell": {
       "data": {
         "asset": "USDT",
-        "fiat": "CZK",
+        "fiat": "UAH",
         "merchantCheck": false,
         "page": 1,
-        "payTypes": ["RaiffeisenBank"],
         "publisherType": null,
         "rows": 20,
         "tradeType": "SELL"
